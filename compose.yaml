@@ -1,0 +1,11 @@
+services:
+  uso-vps:
+    build: .
+    expose:
+      - "80"
+    restart: unless-stopped
+    mem_limit: 96m
+    volumes:
+      # Dados e senha ficam no servidor; o código vem na imagem.
+      - /opt/uso-vps/www/data:/srv/www/data:ro
+      - /opt/uso-vps/auth:/srv/auth:ro

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Uso da VPS</title>
+<link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+<div class="pagina">
+<header class="topo">
+  <span class="marca">Uso da VPS</span>
+  <button type="button" id="abre-menu" aria-expanded="false" aria-controls="menu">Menu</button>
+  <div id="menu">
+    <nav><a href="#agora">Agora</a><a href="#consumo">Consumo</a><a href="#picos">Picos</a><a href="#situacao">Situação</a></nav>
+    <form method="post" action="/sair"><button>Sair</button></form>
+  </div>
+</header>
+<main>
+  <p id="atualizado" class="fraco" style="margin-top:1rem">Carregando…</p>
+  <section id="agora">
+    <h1 id="frase"></h1>
+    <div id="blocos" class="blocos"></div>
+    <ul id="avisos" class="avisos"></ul>
+    <div id="graficos"></div>
+  </section>
+
+  <section id="consumo" hidden>
+    <div class="filtros">
+      <div class="seg" data-f="medida" aria-label="Medida"><button data-v="mem">Memória</button><button data-v="cpu">CPU</button></div>
+      <div class="seg" data-f="periodo" aria-label="Período"><button data-v="agora">Agora</button><button data-v="h24">24 horas</button><button data-v="d7">7 dias</button><button data-v="d30">30 dias</button></div>
+      <div class="seg" data-f="grupo" aria-label="Agrupar"><button data-v="projeto">Por projeto</button><button data-v="dono">Por dono</button></div>
+    </div>
+    <p id="nota" class="fraco"></p>
+    <div id="ranking"></div>
+  </section>
+
+  <section id="picos" hidden>
+    <div class="cabeca"><h2>Picos de CPU em 7 dias</h2><span class="fraco">Média de 5 minutos</span></div>
+    <div id="picos-cpu"></div>
+    <div class="cabeca"><h2>Picos de memória em 7 dias</h2></div>
+    <div id="picos-mem"></div>
+  </section>
+
+  <section id="situacao" hidden>
+    <div id="estado"></div>
+  </section>
+</main>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
