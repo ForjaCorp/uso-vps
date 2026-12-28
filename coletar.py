@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Roda no servidor, como root. Só lê (Sentinel, banco da Coolify, Docker) e grava www/data/."""
-import json, os, re, sqlite3, subprocess, sys, time
+"""Roda no servidor, como root. Só lê o sistema (Sentinel, banco da Coolify, Docker, sysstat).
+
+Sem argumento, grava o painel em www/data/. Com "amostra", guarda o que roda fora de container."""
+import glob, json, os, re, sqlite3, subprocess, sys, time
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
@@ -10,6 +12,14 @@ DADOS = os.environ.get("DADOS", os.path.join(AQUI, "www", "data"))
 SENTINEL = os.environ.get("SENTINEL", "/data/coolify/sentinel/metrics.sqlite")
 FUSO = ZoneInfo(os.environ.get("FUSO", "America/Fortaleza"))
 BALDE, HORA = 300, 3600
+AMOSTRAS = os.environ.get("AMOSTRAS", os.path.join(AQUI, "amostras.sqlite"))
+# O que roda direto no servidor, fora de container, e o Sentinel não vê.
+RUNNER = "host:agentes-runner"
+NO_SERVIDOR = {
+    RUNNER: ("agentes.chat: runner (Claude Code e Codex)", ["user.slice/user-*.slice/user@*.service/app.slice/agentes-runner.service"]),
+    "host:docker": ("Docker (o próprio motor)", ["system.slice/docker.service", "system.slice/containerd.service"]),
+}
+TROCA_ALTA = 100  # páginas de swap lidas ou gravadas por segundo: daí para cima, pesa
 BANCOS = ["postgresqls", "mysqls", "mariadbs", "mongodbs", "redis", "keydbs", "dragonflies", "clickhouses"]
 
 def roda(*cmd):
@@ -65,6 +75,99 @@ def classifica(chave, recursos, nomes):
         return "coolify", "Coolify (plataforma)", "Plataforma", "coolify", chave
     return "fora", "Fora da Coolify", "Fora da Coolify", chave, chave
 
+def programa(pid):
+    """Nome do programa: para node, bun, python e shell, o nome do script que rodam."""
+    with open(f"/proc/{pid}/cmdline", "rb") as f:
+        args = [a for a in f.read().decode("utf-8", "replace").split("\0") if a]
+    if not args:
+        return ""
+    nome = os.path.basename(args[0].split(" ")[0])
+    if nome in ("node", "bun", "python", "python3", "sh", "bash"):
+        script = next((a for a in args[1:] if not a.startswith("-")), "")
+        if script and " " not in script:
+            nome = os.path.splitext(os.path.basename(script))[0]
+    return nome[:40]
+
+def amostra(agora=None):
+    """Roda a cada minuto: memória e CPU, por programa, do que está fora de container."""
+    agora = agora or time.time()
+    db = sqlite3.connect(AMOSTRAS, timeout=30)
+    db.executescript("""create table if not exists amostras(t int, grupo text, prog text, cpu real, mem int);
+        create index if not exists amostras_t on amostras(t);
+        create table if not exists antes(chave text primary key, valor real, t real);""")
+    antes = {k: (v, t) for k, v, t in db.execute("select * from antes")}
+    novos, tique = [], os.sysconf("SC_CLK_TCK")
+    for grupo, (_, caminhos) in NO_SERVIDOR.items():
+        progs, total, t_total = defaultdict(lambda: [0.0, 0]), 0.0, None
+        for pasta in [p for c in caminhos for p in glob.glob("/sys/fs/cgroup/" + c)]:
+            try:
+                with open(pasta + "/cpu.stat") as f:
+                    uso = int(f.readline().split()[1]) / 1e6
+                with open(pasta + "/cgroup.procs") as f:
+                    pids = f.read().split()
+            except OSError:
+                continue
+            if pasta in antes and uso >= antes[pasta][0]:
+                total += (uso - antes[pasta][0]) / (agora - antes[pasta][1]) * 100
+                t_total = antes[pasta][1]
+            novos.append((pasta, uso, agora))
+            for pid in pids:
+                try:
+                    nome = programa(pid)
+                    with open(f"/proc/{pid}/stat") as f:
+                        campos = f.read().rsplit(")", 1)[1].split()
+                    with open(f"/proc/{pid}/status") as f:
+                        mem = sum(int(l.split()[1]) * 1024 for l in f if l.startswith(("RssAnon", "RssShmem")))
+                except (OSError, IndexError):
+                    continue
+                if not nome:
+                    continue
+                cpu, chave = (int(campos[11]) + int(campos[12])) / tique, f"{pid}:{campos[19]}"
+                if chave in antes:
+                    progs[nome][0] += max(0, cpu - antes[chave][0]) / (agora - antes[chave][1]) * 100
+                novos.append((chave, cpu, agora))
+                progs[nome][1] += mem
+        if t_total:
+            # o que nasceu e morreu entre duas amostras só aparece no total do grupo
+            resto = total - sum(v[0] for v in progs.values())
+            if resto >= 1:
+                progs["processos curtos"][0] += resto
+        db.executemany("insert into amostras values(?,?,?,?,?)", [(int(agora), grupo, n, round(c, 2), m) for n, (c, m) in progs.items()])
+    db.execute("delete from antes")
+    db.executemany("insert or replace into antes values(?,?,?)", novos)
+    db.execute("delete from amostras where t < ?", (agora - 8 * 86400,))
+    db.commit()
+
+def do_servidor():
+    """{(grupo, programa): {balde: [cpu, mem]}} a partir das amostras."""
+    if not os.path.exists(AMOSTRAS):
+        return {}
+    db = sqlite3.connect(f"file:{AMOSTRAS}?mode=ro", uri=True, timeout=30)
+    vezes = dict(db.execute(f"select t/{BALDE}, count(distinct t) from amostras group by 1"))
+    series = defaultdict(dict)
+    for grupo, prog, b, cpu, mem in db.execute(f"select grupo, prog, t/{BALDE}, sum(cpu), sum(mem) from amostras group by 1, 2, 3"):
+        # divide pelo total de amostras do balde: quem só apareceu numa delas pesa uma fração
+        series[grupo, prog][b * BALDE] = [cpu / vezes[b], mem / vezes[b]]
+    return series
+
+def do_sar():
+    """[(instante, steal em %, páginas de swap por segundo)] do sysstat, se houver."""
+    pontos = []
+    for arquivo in glob.glob("/var/log/sysstat/sa??"):
+        try:
+            j = json.loads(roda("sadf", "-j", arquivo, "--", "-u", "-W"))
+            for e in j["sysstat"]["hosts"][0]["statistics"]:
+                if "cpu-load" not in e:
+                    continue
+                c = e["timestamp"]
+                t = datetime.strptime(c["date"] + " " + c["time"], "%Y-%m-%d %H:%M:%S")
+                t = t.replace(tzinfo=timezone.utc).timestamp() if c.get("utc") else t.timestamp()
+                s = e.get("swap-pages", {})
+                pontos.append((int(t), e["cpu-load"][0]["steal"], s.get("pswpin", 0) + s.get("pswpout", 0)))
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+            continue
+    return sorted(pontos)
+
 def media(v):
     return sum(v) / len(v) if v else 0
 
@@ -95,6 +198,12 @@ def coleta(agora=None):
     baldes = sorted(host)
     horas = sorted({b - b % HORA for b in baldes})
 
+    fora_de_container = do_servidor()
+    for (grupo, prog), serie in fora_de_container.items():
+        k = f"{grupo}/{prog}"
+        cont[k].update(serie)
+        vistos[k] = max(serie)
+
     cpus = os.cpu_count()
     estados = {chave_container(r[0]).lower(): r[1:] for r in q("select container_id, state, health_status, restart_count, time from container_status order by time")}
     disco = {}
@@ -106,6 +215,13 @@ def coleta(agora=None):
     for k, serie in cont.items():
         gid, gnome, dono, recurso, curto = classifica(k, recursos, nomes)
         ativo = docker.get(k.lower(), ("", ""))[0] == "running"
+        no_servidor = k.startswith("host:")
+        if no_servidor:
+            gid, curto = k.split("/", 1)
+            gnome, recurso = NO_SERVIDOR[gid][0], curto
+            ativo = vistos[k] > agora - 900
+            # o runner é do mesmo dono do projeto onde está o agentes.chat
+            dono = "Plataforma" if gid != RUNNER else next((dono_de(nomes[r["projeto"]]) for r in recursos.values() if r["nome"] == "agentes-chat"), "Sem dono")
         # containers de build e de deploy duram minutos e não são de projeto nenhum
         if gid == "fora" and not ativo and len(serie) < 12:
             gid, gnome, dono, recurso, curto = "temp", "Builds e temporários", "Plataforma", "temporários", "temporários"
@@ -114,9 +230,9 @@ def coleta(agora=None):
         for b, (c, m) in serie.items():
             g["serie"][b][0] += c
             g["serie"][b][1] += m
-        if ativo or (gid not in ("temp",) and k.lower() in docker):
+        if ativo or (gid not in ("temp",) and not no_servidor and k.lower() in docker):
             e = estados.get(k.lower())
-            g["containers"].append({"nome": curto, "recurso": recurso, "estado": docker.get(k.lower(), ("sumiu", ""))[0],
+            g["containers"].append({"nome": curto, "recurso": recurso, "estado": "running" if no_servidor else docker.get(k.lower(), ("sumiu", ""))[0],
                 "texto": docker.get(k.lower(), ("", ""))[1], "saude": e[1] if e else "", "reinicios": e[2] if e else 0,
                 "disco": disco.get(k, 0), **resumo(serie, agora, vistos[k])})
     projetos = []
@@ -134,7 +250,9 @@ def coleta(agora=None):
         for b in sorted(baldes, key=lambda b: -host[b][i]):
             if all(abs(b - p["t"]) >= 2 * HORA for p in achados):
                 quem = sorted(((s[b][i], k) for k, s in cont.items() if b in s), reverse=True)[:3]
-                achados.append({"t": b, "valor": round(host[b][i], 2), "quem": [
+                # memória que nenhum container nem programa acompanhado explica
+                resto = host[b][i] - sum(s[b][i] for s in cont.values() if b in s) if i == 1 else 0
+                achados.append({"t": b, "valor": round(host[b][i], 2), "resto": round(resto) if resto > 2 * 1024**3 else 0, "quem": [
                     {"projeto": grupos[info[k][0]]["nome"], "container": info[k][1], "valor": round(v, 2)} for v, k in quem]})
             if len(achados) == 6:
                 break
@@ -147,14 +265,20 @@ def coleta(agora=None):
     disco_total = st.f_blocks * st.f_frsize
     recentes = [b for b in baldes if b > agora - 900] or baldes[-1:]
     com_recurso = {r["projeto"] for r in recursos.values()}
+    sar = [p for p in do_sar() if p[0] > agora - 7 * 86400]
+    troca = [p[2] for p in sar if p[0] > agora - 1800]
     dados = {
         "gerado": int(agora), "inicio": baldes[0], "fim": baldes[-1],
         "servidor": {"cpus": cpus, "cpu": round(media([host[b][0] for b in recentes]), 1), "mem_total": mem[0], "mem_usada": mem[1],
                      "swap_total": hs[1], "swap_usada": hs[2], "disco_total": disco_total,
-                     "disco_usado": disco_total - st.f_bfree * st.f_frsize, "carga": carga, "ligado_s": hs[0]},
+                     "disco_usado": disco_total - st.f_bfree * st.f_frsize, "carga": carga, "ligado_s": hs[0],
+                     "troca": round(max(troca, default=0), 1), "troca_alta": max(troca, default=0) > TROCA_ALTA,
+                     "steal": round(media([p[1] for p in sar if p[0] > agora - 3600]), 1)},
         "horas": horas,
         "host": {nome: [round(f([host[b][i] for b in range(h, h + HORA, BALDE) if b in host] or [0]), 1) for h in horas]
                  for nome, i, f in (("cpu_med", 0, media), ("cpu_max", 0, max), ("mem_med", 1, media), ("mem_max", 1, max))},
+        "steal": {nome: [round(f([p[1] for p in sar if h <= p[0] < h + HORA] or [0]), 1) for h in horas]
+                  for nome, f in (("med", media), ("max", max))},
         "projetos": sorted(projetos, key=lambda g: -g["d7"]["mem"]),
         "picos": {"cpu": picos(0), "mem": picos(1)},
         "recursos": [{"projeto": nomes[r["projeto"]], "dono": dono_de(nomes[r["projeto"]]), "nome": r["nome"], "tipo": r["tipo"], "status": r["status"] or ""} for r in recursos.values()],
@@ -210,6 +334,8 @@ def grava(nome, valor):
     os.replace(destino + ".tmp", destino)
 
 def main():
+    if sys.argv[1:] == ["amostra"]:
+        return amostra()
     os.makedirs(DADOS, exist_ok=True)
     dados, host, grupos, cont, info = coleta()
     try:

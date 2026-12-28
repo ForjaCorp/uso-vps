@@ -14,6 +14,7 @@ Sem banco próprio e sem dependências no servidor além do Docker e do Python 3
 | Arquivo | Onde roda | O que faz |
 |---|---|---|
 | `coletar.py` | servidor, como root | lê o Sentinel (7 dias), nomes e estados no banco da Coolify e o Docker; grava `www/data/` |
+| `coletar.py amostra` | servidor, a cada minuto | guarda o que roda fora de container: o runner do agentes.chat (se houver) e o Docker |
 | `app/server.py` | container | página com login (sessão de 30 dias) |
 
 A coleta só lê. Os dias resumidos ficam em `www/data/historico.json`, por até 400 dias.
@@ -26,6 +27,7 @@ No servidor, como root:
 2. Agende em `/etc/cron.d/uso-vps`:
    ```
    */10 * * * * root /usr/bin/python3 -I /opt/uso-vps/coletar.py >>/var/log/uso-vps.log 2>&1
+   * * * * * root /usr/bin/python3 -I /opt/uso-vps/coletar.py amostra >>/var/log/uso-vps.log 2>&1
    ```
 3. Na Coolify, crie uma Application do repositório, build pack Docker Compose, e aponte um domínio com HTTPS para a porta 80 (o cookie de sessão exige HTTPS).
 4. Defina usuário e senha, num terminal: `ssh -t root@SERVIDOR /opt/uso-vps/senha.sh`
@@ -36,6 +38,9 @@ A coleta não vai na imagem: quando `coletar.py` mudar, rode `git -C /opt/uso-vp
 
 ## Limites
 
+- O uso de swap e o *steal* vêm do `sysstat`; sem ele, ficam zerados.
+- Fora de container, só o que está na lista `NO_SERVIDOR` de `coletar.py` aparece com nome, e a partir da instalação.
+- O que dura menos de um minuto pode escapar da amostra.
 - CPU por container é em núcleos; a do servidor é em % do total.
 - Containers do mesmo serviço em deploys diferentes contam como um só.
 - Volume usado por dois containers é contado nos dois.

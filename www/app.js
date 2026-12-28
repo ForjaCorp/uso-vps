@@ -38,17 +38,18 @@ function grafico(alvo, titulo, med, max, teto, formata) {
 
 function agora() {
   const s = D.servidor, mem = s.mem_usada / s.mem_total, swap = s.swap_total ? s.swap_usada / s.swap_total : 0, disco = s.disco_usado / s.disco_total;
-  const bloco = (nome, valor, f, nota) => `<div class="bloco">${nome}<strong>${valor}</strong><div class="trilho"><i class="${tom(f)}" style="width:${(f * 100).toFixed(1)}%"></i></div><span class="fraco">${nota}</span></div>`;
-  $("#blocos").innerHTML = bloco("CPU", n1(s.cpu) + "%", s.cpu / 100, `${s.cpus} núcleos · carga ${n2(s.carga)}`)
+  const bloco = (nome, valor, f, nota, cor = tom(f)) => `<div class="bloco">${nome}<strong>${valor}</strong><div class="trilho"><i class="${cor}" style="width:${(f * 100).toFixed(1)}%"></i></div><span class="fraco">${nota}</span></div>`;
+  $("#blocos").innerHTML = bloco("CPU", n1(s.cpu) + "%", s.cpu / 100, `${s.cpus} núcleos · carga ${n2(s.carga)} · hospedagem tirou ${n1(s.steal)}%`)
     + bloco("Memória", n1(mem * 100) + "%", mem, `${bytes(s.mem_usada)} de ${bytes(s.mem_total)}`)
-    + bloco("Swap", n1(swap * 100) + "%", swap, `${bytes(s.swap_usada)} de ${bytes(s.swap_total)}`)
+    + bloco("Swap", n1(swap * 100) + "%", swap, `${bytes(s.swap_usada)} de ${bytes(s.swap_total)} · ${s.troca_alta ? "em troca agora" : "parado"}`, s.troca_alta ? "alerta" : "")
     + bloco("Disco", n1(disco * 100) + "%", disco, `${bytes(s.disco_usado)} de ${bytes(s.disco_total)}`);
   const parados = D.recursos.filter(r => r.status.startsWith("exited")).length;
   const doentes = D.recursos.filter(r => r.status.includes("unhealthy") && !r.status.startsWith("exited")).length;
   const maior = [...D.projetos].sort((a, b) => b.d7.mem - a.d7.mem)[0];
   $("#frase").textContent = `${maior.nome} é quem mais usa memória: ${bytes(maior.d7.mem)} em média na semana`;
   const avisos = [];
-  if (swap >= .75) avisos.push(`<span class="atencao">⚠ Swap quase cheio:</span> a memória já transbordou para o disco, o que deixa o servidor lento.`);
+  if (s.troca_alta) avisos.push(`<span class="alerta">⚠ O servidor está usando o swap agora:</span> falta memória, e isso deixa tudo lento.`);
+  if (s.steal >= 10) avisos.push(`<span class="atencao">⚠ A hospedagem está ficando com ${n1(s.steal)}% da CPU.</span>`);
   if (disco >= .8) avisos.push(`<span class="atencao">⚠ Disco em ${n1(disco * 100)}%.</span>`);
   if (doentes) avisos.push(`<span class="alerta">⚠ ${doentes} recurso(s) rodando sem saúde.</span> <a href="#situacao">Ver</a>`);
   if (parados) avisos.push(`${parados} recurso(s) parado(s). <a href="#situacao">Ver</a>`);
@@ -56,6 +57,8 @@ function agora() {
   $("#graficos").innerHTML = "";
   grafico($("#graficos"), "CPU do servidor", D.host.cpu_med, D.host.cpu_max, 100, v => n1(v) + "%");
   grafico($("#graficos"), "Memória do servidor", D.host.mem_med, D.host.mem_max, s.mem_total, bytes);
+  const teto = Math.max(20, Math.ceil(Math.max(...D.steal.max) / 10) * 10);
+  grafico($("#graficos"), "CPU que a hospedagem tirou", D.steal.med, D.steal.max, teto, v => n1(v) + "%");
 }
 
 function linhasDoPeriodo() {
@@ -101,7 +104,7 @@ function consumo() {
 function picos() {
   for (const [m, formata, deQuem] of [["cpu", v => n1(v) + "%", nucleos], ["mem", bytes, bytes]]) {
     $("#picos-" + m).innerHTML = D.picos[m].map(p => `<div class="item"><span><b>${formata(p.valor)}</b><br><span class="fraco">${quando(p.t)}</span></span>
-      <span>${p.quem.map(q => `${esc(q.projeto)} <span class="fraco">${esc(q.container)}</span> ${deQuem(q.valor)}`).join("<br>")}</span></div>`).join("");
+      <span>${p.quem.map(q => `${esc(q.projeto)} <span class="fraco">${esc(q.container)}</span> ${deQuem(q.valor)}`).join("<br>")}${p.resto ? `<br><span class="fraco">Fora dos containers, sem detalhe: ${bytes(p.resto)}</span>` : ""}</span></div>`).join("");
   }
 }
 
