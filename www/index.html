@@ -26,12 +26,14 @@
   </section>
 
   <section id="consumo" hidden>
-    <div class="filtros">
-      <div class="seg" data-f="medida" aria-label="Medida"><button data-v="mem">Memória</button><button data-v="cpu">CPU</button></div>
-      <div class="seg" data-f="periodo" aria-label="Período"><button data-v="agora">Agora</button><button data-v="h24">24 horas</button><button data-v="d7">7 dias</button><button data-v="d30">30 dias</button></div>
-      <div class="seg" data-f="grupo" aria-label="Agrupar"><button data-v="projeto">Por projeto</button><button data-v="dono">Por dono</button></div>
+    <div class="cabecalho-lista">
+      <div class="seg abas" data-f="medida" aria-label="Medida"><button data-v="mem">Memória</button><button data-v="cpu">CPU</button></div>
+      <div class="seg" data-f="periodo" aria-label="Período"><button data-v="agora">Agora</button><button data-v="h24">24 h</button><button data-v="d7">7 d</button><button data-v="d30">30 d</button></div>
     </div>
-    <p id="nota" class="fraco"></p>
+    <div class="sobre-lista">
+      <div class="seg" data-f="grupo" aria-label="Agrupar"><button data-v="projeto">Projetos</button><button data-v="dono">Donos</button></div>
+      <p id="nota" class="fraco"></p>
+    </div>
     <div id="ranking"></div>
   </section>
 

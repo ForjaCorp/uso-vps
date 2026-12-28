@@ -70,10 +70,10 @@ function linhasDoPeriodo() {
       a.valor += v[m] * H.dias[d].amostras; a.max = Math.max(a.max, m === "mem" ? v.mem_max : 0);
     }
     const total = dias.reduce((t, d) => t + H.dias[d].amostras, 0);
-    return { nota: `Média por dia guardado: ${dias.length} de 30. O histórico cresce a partir da instalação.`,
+    return { nota: dias.length < 30 ? `Média de ${dias.length} de 30 dias: o histórico ainda está crescendo` : "Média de 30 dias",
       linhas: Object.entries(soma).map(([g, a]) => ({ id: g, ...H.nomes[g], valor: a.valor / total, max: a.max, containers: [] })) };
   }
-  return { nota: p === "agora" ? "Última leitura." : "Média do período, contando só enquanto rodava. O máximo aparece ao abrir.",
+  return { nota: { agora: "Última leitura", h24: "Média de 24 horas, enquanto rodava", d7: "Média de 7 dias, enquanto rodava" }[p],
     linhas: D.projetos.map(g => ({ id: g.id, nome: g.nome, dono: g.dono, valor: g[p][m], max: p === "agora" ? 0 : g[p][m + "_max"], disco: g.disco,
       containers: g.containers.map(c => ({ nome: c.nome, valor: c[p][m], max: p === "agora" ? 0 : c[p][m + "_max"], estado: c.estado })) })) };
 }
